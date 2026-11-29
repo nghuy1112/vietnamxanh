@@ -1,0 +1,121 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --brand-primary: #1db66b;
+  --brand-primary-hover: #159458;
+
+  --brand-dark: #10363b;
+  --brand-dark-deep: #0b282d;
+  --brand-dark-card: #1a4d55;
+
+  --brand-background: #e6f5f6;
+  --brand-surface: #ffffff;
+
+  --brand-text: #102f35;
+  --brand-muted: #56747a;
+
+  --status-safe: #1fb66b;
+  --status-warning: #f4c45e;
+  --status-danger: #f04f45;
+
+  --bg-canvas: #e6f5f6;
+  --bg-surface: #ffffff;
+  --bg-surface-muted: #d8eff1;
+  --bg-header: #10363b;
+  --border-subtle: #c5e1e4;
+  --text-primary: #102f35;
+  --text-secondary: #517076;
+  color-scheme: light;
+}
+
+.dark {
+  --bg-canvas: #07191c;
+  --bg-surface: #0d272c;
+  --bg-surface-muted: #13363c;
+  --bg-header: #081e22;
+  --border-subtle: #1d4a52;
+  --text-primary: #ebfaf9;
+  --text-secondary: #98bfc5;
+  color-scheme: dark;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-be-vietnam), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  overflow-x: hidden;
+}
+
+@keyframes scrollWheel {
+  0% {
+    transform: translateY(0px);
+    opacity: 1;
+  }
+  70% {
+    transform: translateY(7px);
+    opacity: 0.2;
+  }
+  100% {
+    transform: translateY(0px);
+    opacity: 1;
+  }
+}
+
+@keyframes radarSpinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.enterprise-card-hover {
+  transition:
+    transform 360ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 360ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.enterprise-card-hover:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 18px 36px -16px rgba(11, 40, 45, 0.16);
+}
+
+.animate-scroll-wheel {
+  animation: scrollWheel 1.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-radar-spin {
+  animation: radarSpinSlow 48s linear infinite;
+}
+
+.cyber-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(29, 182, 107, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(29, 182, 107, 0.06) 1px, transparent 1px);
+  background-size: 44px 44px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .reveal-on-scroll {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

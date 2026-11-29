@@ -1,0 +1,245 @@
+rules_version = '2';
+
+// =============================================================================
+// Viet Nam Xanh - Cloud Firestore Security Rules (v2)
+// =============================================================================
+//
+// Security Architecture / Kien truc Bao mat:
+//   1. Server-Admin-SDK-Only Write Model (Chi ghi du lieu tu Server via Admin SDK):
+//      Moi thao tac tao, cap nhat, xoa (create, update, delete) va doc du lieu
+//      nhay cam deu duoc thuc hien doc quyen tren Next.js server thong qua
+//      Firebase Admin SDK (firebase-admin/firestore), von bo qua Security Rules.
+//   2. Zero Trust for Browser Clients (Khong tin cay Firebase Web SDK o trinh duyet):
+//      Client trinh duyet tuyet doi khong co quyen ghi bat ky document nao trong
+//      Firestore. Dieu nay ngan chan gia mao diem rui ro (riskScore/riskLevel),
+//      sua ket qua threat intel provider, chen bang chung gia, hoac bo qua
+//      lop che du lieu PII (so dien thoai, tai khoan ngan hang) tai /api/reports.
+//
+// =============================================================================
+// Assumed Data Model
+// =============================================================================
+//
+// Collection: scans/{scanId}
+//   Document ID: scanId (server-generated unique scan identifier)
+//   Fields:
+//     - scanId: string (required, immutable)
+//     - redactedUrl: string (required, credentials/tokens replaced with [REDACTED])
+//     - urlFingerprint: string (required, SHA-256 hex digest)
+//     - domain: string (required, normalized domain or hostname)
+//     - status: string (required, enum: QUEUED | VALIDATING | THREAT_LOOKUP |
+//         DOMAIN_ANALYSIS | BROWSER_ANALYSIS | AI_ANALYSIS | CORRELATING |
+//         SCORING | SCANNING | ANALYZING | COMPLETED | PARTIAL | FAILED | BLOCKED)
+//     - createdAt: timestamp or ISO string (required, immutable)
+//     - updatedAt: timestamp or ISO string (required)
+//     - completedAt: timestamp or ISO string or null (optional)
+//     - riskScore: number 0..100 or null (optional)
+//     - riskLevel: string (low | caution | medium | high | critical | insufficient_data)
+//     - confidence: string (low | medium | high)
+//     - coverage: map { availableGroups: number, totalGroups: number, label: string }
+//     - summary: string (sanitized verdict summary)
+//   Access:
+//     - get: Public read ONLY when status is an active or valid completed state
+//            (BLOCKED and FAILED scans are denied to prevent SSRF/error leaks).
+//     - list: Denied (prevents mass scraping of scanned URLs and domains).
+//     - write: Denied (Admin SDK only).
+//
+// Subcollection: scans/{scanId}/providers/{providerId}
+//   Document ID: providerId (e.g., virustotal, google-webrisk, urlhaus, openphish)
+//   Fields:
+//     - id: string (required)
+//     - scanJobId: string (required, matches parent scanId)
+//     - provider: string (required)
+//     - status: string (detected | clean | unchecked | unavailable | connection_error | unauthorized)
+//     - detected: bool (required)
+//     - threatTypes: list of strings
+//     - checkedAt: timestamp or ISO string or null
+//     - errorCode: string or null
+//   Access:
+//     - get, list: Public read ONLY if parent scan exists and has a readable status.
+//     - write: Denied (Admin SDK only).
+//
+// Subcollection: scans/{scanId}/evidence/{evidenceId}
+//   Document ID: evidenceId
+//   Fields:
+//     - id: string (required)
+//     - scanResultId: string (required)
+//     - sourceId: string (required)
+//     - type: string (confirmed_threat_intel | suspected_phishing | brand_impersonation |
+//         suspicious_financial | domain_anomaly | malware_indicator |
+//         community_report | ai_observation)
+//     - severity: string (info | low | medium | high | critical)
+//     - confidence: string (low | medium | high)
+//     - verificationStatus: string (verified | unverified | observed | ai_inferred)
+//     - subjectType: string (exact_url | hostname | registrable_domain | redirect_destination | ip)
+//     - subjectValue: string (sanitized/redacted)
+//     - collectedAt: timestamp or ISO string (required)
+//     - observedAt: timestamp or ISO string or null
+//     - expiresAt: timestamp or ISO string or null (retention TTL)
+//     - dataReference: string or null
+//     - fingerprint: string
+//     - sourceLineage: string
+//     - redactedPayload: map (optional, sensitive tokens redacted server-side)
+//   Access:
+//     - get, list: Public read ONLY if parent scan exists and has a readable status.
+//     - write: Denied (Admin SDK only).
+//
+// Collection: reports/{reportId}
+//   Document ID: reportId (server-generated ID)
+//   Fields:
+//     - id: string (required, immutable)
+//     - source: string (community_submission | openphish_feed | urlhaus_feed)
+//     - targetType: string (website | phone | bank | message)
+//     - maskedTargetValue: string (PII masked server-side by /api/reports)
+//     - categoryLabel: string
+//     - scamType: string
+//     - riskLevel: string (low | caution | medium | high | critical | insufficient_data)
+//     - verificationStatus: string (verified | under_review | insufficient_evidence | rejected)
+//     - submittedAt: timestamp or ISO string (required, immutable)
+//     - summary: string
+//     - evidenceCount: number
+//     - affectedRegion: string
+//     - moderationNote: string
+//   Access:
+//     - get, list: Public read ONLY when verificationStatus == 'verified'.
+//                  Unverified (under_review), insufficient_evidence, and rejected
+//                  reports are never directly readable via client SDK.
+//                  Client list queries MUST filter where('verificationStatus', '==', 'verified').
+//     - write: Denied (all submissions go through /api/reports -> Admin SDK).
+//
+// Collection: settings/{settingId}
+//   Document ID: settingId ('public' for public config; all others internal)
+//   Access:
+//     - get: Public read ONLY when settingId == 'public'.
+//     - list: Denied (prevents enumeration of internal settings documents).
+//     - write: Denied (Admin SDK only).
+//
+// Collection: user_feedbacks/{feedbackId}
+//   Document ID: feedbackId (server-generated unique feedback ID)
+//   Fields:
+//     - id: string (required, immutable, server-generated unique feedback ID)
+//     - scanId: string (required, immutable)
+//     - domain: string (required, normalized registrable domain)
+//     - targetHostname: string (required, exact hostname)
+//     - feedbackType: string (required, enum: report_scam | false_positive | additional_evidence)
+//     - reasonCode: string (required, enum: phishing_login | financial_fraud |
+//         malware_apk | impersonation_brand | false_positive_safe |
+//         dead_link_takedown | other_reason)
+//     - reasonLabel: string (required)
+//     - email: string (stored server-side ONLY; NEVER exposed to clients, API masks it)
+//     - maskedEmail: string (required, server-masked email for public summary display)
+//     - detailText: string (required, sanitized user feedback details)
+//     - hasImageEvidence: bool (required)
+//     - imageUrl: string or null (optional, server-served evidence image URL)
+//     - createdAt: string (required, immutable ISO timestamp string)
+//   Access:
+//     - read, write: Denied (Admin SDK only; all reads/writes pass through Next.js
+//                    server API routes to validate input, process images, and mask sender email).
+//
+// Server-Only / Unmatched Collections:
+//   - appeals, rate_limits, scan_artifacts, audit_logs, and any other paths
+//     are strictly denied for both client read and client write.
+//
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Helper Functions
+    // =========================================================================
+
+    // Check whether a scan status is eligible for public client inspection.
+    // Excludes BLOCKED (SSRF / internal target) and FAILED terminal statuses.
+    function isReadableScanStatus(status) {
+      return status is string && status in [
+        'QUEUED',
+        'VALIDATING',
+        'THREAT_LOOKUP',
+        'DOMAIN_ANALYSIS',
+        'BROWSER_ANALYSIS',
+        'AI_ANALYSIS',
+        'CORRELATING',
+        'SCORING',
+        'SCANNING',
+        'ANALYZING',
+        'COMPLETED',
+        'PARTIAL'
+      ];
+    }
+
+    // Ensure the parent scan exists and is in a readable status before
+    // allowing reads on nested subcollections (prevents orphaned/blocked reads).
+    function isReadableParentScan(scanId) {
+      return exists(/databases/$(database)/documents/scans/$(scanId))
+        && 'status' in get(/databases/$(database)/documents/scans/$(scanId)).data
+        && isReadableScanStatus(get(/databases/$(database)/documents/scans/$(scanId)).data.status);
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // 1. Scan Metadata & Verdicts (scans/{scanId})
+    // Chi cho phep doc don le theo scanId hop le; chan list de ngan cao URL
+    // hang loat; cam tuyet doi ghi tu client (chi ghi qua Admin SDK o server).
+    match /scans/{scanId} {
+      allow get: if resource != null
+        && 'status' in resource.data
+        && isReadableScanStatus(resource.data.status);
+      allow list: if false;
+      allow write: if false;
+
+      // 1a. Provider Check Results (scans/{scanId}/providers/{providerId})
+      // Cho phep doc ket qua cac nha cung cap khi phien quet cha ton tai va hop le.
+      // Cam moi thao tac ghi tu client de chong gia mao trang thai provider.
+      match /providers/{providerId} {
+        allow get, list: if isReadableParentScan(scanId);
+        allow write: if false;
+      }
+
+      // 1b. Redacted Scan Evidence (scans/{scanId}/evidence/{evidenceId})
+      // Cho phep doc bang chung da che du lieu nhay cam khi phien quet cha hop le.
+      // Cam moi thao tac ghi tu client de chong chen hoac sua doi bang chung.
+      match /evidence/{evidenceId} {
+        allow get, list: if isReadableParentScan(scanId);
+        allow write: if false;
+      }
+    }
+
+    // 2. Community Scam Reports (reports/{reportId})
+    // Chi cho phep client doc cac bao cao da duoc kiem duyet ('verified').
+    // Bao cao dang cho duyet ('under_review') hoac bi tu choi ('rejected') bi chan
+    // hoan toan; moi bao cao phai gui qua /api/reports de che PII va ghi bang Admin SDK.
+    match /reports/{reportId} {
+      allow get: if resource != null
+        && 'verificationStatus' in resource.data
+        && resource.data.verificationStatus == 'verified';
+      allow list: if resource.data.verificationStatus == 'verified';
+      allow write: if false;
+    }
+
+    // 3. Public Application Settings (settings/{settingId})
+    // Chi cho phep doc document cong khai 'settings/public'; cam list va cam ghi.
+    match /settings/{settingId} {
+      allow get: if settingId == 'public';
+      allow list: if false;
+      allow write: if false;
+    }
+
+    // 4. Community Scan Feedbacks (user_feedbacks/{feedbackId})
+    // Cam tuyet doi doc/ghi truc tiep tu Firebase Web SDK phia client.
+    // Moi thao tac doc/ghi deu di qua API Server (Admin SDK) de kiem duyet
+    // du lieu dau vao, xu ly anh bang chung va che email nguoi gui (PII).
+    match /user_feedbacks/{feedbackId} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Default Deny Rule
+    // =========================================================================
+    // Tu choi mac dinh moi quyen doc va ghi doi voi tat ca duong dan khac.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
